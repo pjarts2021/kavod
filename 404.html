@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kavod</title>
+<meta name="theme-color" content="#0e0f13">
+<style>html,body{height:100%;margin:0;background:#0c0a07;color:#f1d68e;font:16px -apple-system,Segoe UI,Roboto,sans-serif;display:grid;place-items:center;text-align:center}a{color:#f1d68e}</style>
+<script>
+  // Link com erro: volta para o Kavod (ex.: /kavod/qualquer-coisa → /kavod/)
+  (function(){
+    var p = location.pathname, i = p.indexOf('/kavod');
+    var base = i >= 0 ? p.slice(0, i) + '/kavod/' : '/';
+    location.replace(base + (p.indexOf('compartilhar') >= 0 ? '?compartilhado=1' : ''));
+  })();
+</script>
+</head>
+<body><p>Abrindo o Kavod…<br><br><a href="/kavod/">Toque aqui se não abrir</a></p></body>
+</html>

@@ -1,5 +1,5 @@
 // Guarda o app no aparelho para abrir mesmo sem internet.
-const CACHE = 'kavod-v7';
+const CACHE = 'kavod-v8';
 const FILES = ['./', 'index.html', 'versao-2.html', 'versao-3.html', 'app.js', 'manifest.webmanifest', 'icon.svg', 'logo.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))); self.clients.claim(); });
@@ -9,7 +9,7 @@ async function receberCompartilhado(req){
   try {
     const form = await req.formData();
     const itens = [];
-    for (const f of form.getAll('audio')) if (f && typeof f !== 'string') itens.push({name: f.name, type: f.type, mod: f.lastModified, data: await f.arrayBuffer()});
+    for (const f of form.getAll('audio')) if (f && typeof f !== 'string') itens.push({name: f.name, type: f.type, mod: f.lastModified, data: f});
     const db = await abrirInbox();
     await new Promise((res, rej) => { const t = db.transaction('arquivos', 'readwrite'); const st = t.objectStore('arquivos'); itens.forEach(x => st.add(x)); t.oncomplete = res; t.onerror = () => rej(t.error); });
     db.close();
