@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="56 22 208 300">
+  <style>.kv-flame{transform-box:fill-box;transform-origin:50% 100%;animation:kvf 1.8s ease-in-out infinite}@keyframes kvf{0%,100%{transform:scale(1,1)}50%{transform:scale(.95,1.05) skewX(-1.5deg)}}@media (prefers-reduced-motion:reduce){.kv-flame{animation:none}}</style>
+  <defs>
+    <linearGradient id="kv-ouro" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fbe49c"/>
+      <stop offset=".4" stop-color="#e6b94b"/>
+      <stop offset="1" stop-color="#a8781c"/>
+    </linearGradient>
+    <linearGradient id="kv-chama" x1="0" y1="1" x2="0" y2="0">
+      <stop offset="0" stop-color="#c38b1d"/>
+      <stop offset=".55" stop-color="#f0c357"/>
+      <stop offset="1" stop-color="#fff0bd"/>
+    </linearGradient>
+  </defs>
+  <g fill="url(#kv-ouro)">
+    <!-- cordas -->
+    <rect x="149" y="116" width="1.8" height="172" rx=".9"/>
+    <rect x="155.5" y="116" width="1.8" height="176" rx=".9"/>
+    <rect x="162" y="116" width="1.8" height="178" rx=".9"/>
+    <rect x="168.5" y="116" width="2.8" height="176" rx="1.4"/>
+    <!-- traço diagonal do Aleph -->
+    <path d="M73 108 C90 116 107 120 123 125 C130 127 135 131 139 137 L242 282 C248 293 249 307 245 320 C238 313 228 307 216 303 L101 148 C94 143 86 141 79 141 C78 130 76 119 73 108 Z"/>
+    <!-- braço superior direito -->
+    <path d="M182 104 C204 116 228 134 250 151 C237 166 221 182 207 199 L193 180 C201 170 210 162 219 155 C206 147 193 128 182 104 Z"/>
+    <!-- perna esquerda -->
+    <path d="M111 162 L130 188 C114 212 102 240 95 268 C91 284 84 298 73 309 C72 291 75 270 79 250 C85 218 96 188 111 162 Z"/>
+    <!-- nota -->
+    <ellipse cx="146" cy="285" rx="18" ry="16" transform="rotate(-15 146 285)"/>
+    <path d="M119 283 C119 304 133 316 152 316 C167 316 178 306 180 292 C174 303 163 309 151 309 C135 309 124 299 119 283 Z"/>
+  </g>
+  <!-- chama -->
+  <g class="kv-flame">
+  <path fill="url(#kv-chama)" d="M161 124 C147 119 141 104 146 91 C148 85 152 80 156 76 C155 85 157 91 160 94 C156 79 159 62 166 49 C169 42 169 35 167 28 C177 38 183 53 181 69 C187 78 187 92 183 103 C179 115 171 122 161 124 Z"/>
+  <path fill="#0b0a08" d="M162 118 C156 113 155 104 159 97 C161 103 165 105 168 101 C167 93 169 85 174 79 C176 89 178 97 175 106 C173 112 168 117 162 118 Z"/>
+  </g>
+</svg>
