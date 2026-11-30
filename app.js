@@ -180,7 +180,10 @@ async function addFiles(fileList){
   const wasEmpty = !tracks.length;
   let falhou = 0;
   if (files.length > 3) toast('Salvando as músicas no aparelho…');
+  const novos = []; let repetidas = 0;
   for (const f of files){
+    const dup = tracks.find(t => t.file.name === f.name && t.file.size === f.size);
+    if (dup){ novos.push(dup); repetidas++; continue; }
     // grava uma CÓPIA do arquivo no aparelho (no iPhone o arquivo escolhido é temporário)
     const type = mimeFor(f.name, f.type);
     let data = null;
@@ -188,14 +191,16 @@ async function addFiles(fileList){
     const rec = {id: uid(), name: f.name, type, ordem: ++ordem, mod: f.lastModified || 0, added: Date.now()};
     const t = await makeTrack(data ? {...rec, data} : {...rec, file: f});
     if (data){ try { await DB.put({...rec, data, saved: true}); t.saved = true; } catch { falhou++; } } else falhou++;
-    tracks.push(t);
+    tracks.push(t); novos.push(t);
   }
   sortTracks(); render(); probeDurations(); storageInfo();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-  const n = files.length - falhou;
+  const n = files.length - falhou - repetidas;
+  if (!n && !falhou){ toast(repetidas === 1 ? 'Essa música já está na lista' : 'Essas músicas já estão na lista'); return novos; }
   if (falhou) toast(`${falhou === 1 ? '1 música não foi salva' : falhou + ' músicas não foram salvas'} (pouco espaço?). Tocam só agora.`, 5000);
   else toast(n === 1 ? '1 música salva no aparelho ✓' : `${n} músicas salvas no aparelho ✓`);
   if (wasEmpty && cur < 0) select(0, false);
+  return novos;
 }
 
 async function removeTrack(i){
@@ -503,6 +508,22 @@ addEventListener('drop', async e => {
   addFiles(out);
 });
 
+/* ================= Recebe músicas do "Compartilhar" do Android ================= */
+async function importShared(){
+  if (!/[?&]compartilhado=/.test(location.search)) return;
+  try { history.replaceState(null, '', location.pathname); } catch {}
+  let itens = [];
+  try {
+    const db = await new Promise((res, rej) => { const r = indexedDB.open('kavod-inbox', 1); r.onupgradeneeded = () => r.result.createObjectStore('arquivos', {autoIncrement: true}); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+    itens = await new Promise((res, rej) => { const t = db.transaction('arquivos', 'readwrite'); const st = t.objectStore('arquivos'); let out = []; const g = st.getAll(); g.onsuccess = () => { out = g.result || []; st.clear(); }; t.oncomplete = () => res(out); t.onerror = () => rej(t.error); });
+    db.close();
+  } catch {}
+  if (!itens.length){ toast('Nenhuma música chegou pelo Compartilhar', 4000); return; }
+  const files = itens.map(x => new File([x.data], x.name || 'musica.mp3', {type: x.type || '', lastModified: x.mod || Date.now()}));
+  const novos = await addFiles(files);
+  if (novos && novos.length){ const i = tracks.indexOf(novos[0]); if (i >= 0) select(i, true); }
+}
+
 /* ================= Início ================= */
 (async () => {
   audio.volume = prefs.vol; updateVol(); updateModes(); showNow(null); render();
@@ -512,13 +533,14 @@ addEventListener('drop', async e => {
     for (const r of recs){
       if (!r.data && r.file){ // formato antigo: tenta converter para bytes
         try { const data = await r.file.arrayBuffer(); const novo = {id: r.id, name: r.name || r.file.name, type: mimeFor(r.name || r.file.name, r.type || r.file.type), ordem: r.ordem, data, saved: true, mod: r.file.lastModified || 0, added: r.added || Date.now()}; if (r.duration) saveDur(r.id, r.duration); await DB.put(novo); r.data = data; r.name = novo.name; r.type = novo.type; r.mod = novo.mod; r.added = novo.added; delete r.file; }
-        catch { perdidas++; DB.del(r.id).catch(() => {}); continue; }
+        catch { perdidas++; continue; } // NÃO apaga: tenta de novo na próxima vez
       }
-      const t = await makeTrack(r); t.saved = true; tracks.push(t);
+      try { const t = await makeTrack(r); t.saved = true; tracks.push(t); } catch { perdidas++; } // uma com problema não esconde as outras
     }
-    if (perdidas) setTimeout(() => toast(perdidas === 1 ? '1 música antiga precisa ser adicionada de novo' : perdidas + ' músicas antigas precisam ser adicionadas de novo', 7000), 2600);
+    if (perdidas) setTimeout(() => toast(perdidas === 1 ? '1 música salva não abriu agora — se não voltar, adicione de novo' : perdidas + ' músicas salvas não abriram agora — se não voltarem, adicione de novo', 7000), 2600);
     if (tracks.length){ sortTracks(); render(); select(prefs.shuffle ? queue[0] : 0, false); probeDurations(); }
   } catch { /* sem armazenamento: funciona só nesta sessão */ }
+  await importShared();
   storageInfo();
   if (tracks.length && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 })();
