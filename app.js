@@ -392,7 +392,7 @@ function showNow(t){
   $('#artist').textContent = t ? ([t.artist, t.album].filter(Boolean).join(' · ') || 'Artista desconhecido') : 'Seu player, sem anúncios';
   const src = t ? t.cover : fallbackCover('kavod');
   $('#cover').src = src;
-  $('#bg').style.backgroundImage = `url("${src}")`;
+  setBg(src);
   document.title = t ? `${t.title} — Kavod` : 'Kavod';
   if (t) setAccent(t);
   if ('mediaSession' in navigator){
@@ -401,11 +401,29 @@ function showNow(t){
   }
 }
 
+/* fundo com a capa: no celular, miniatura de 32px esticada (já parece desfocada e não pesa) */
+let bgToken = 0;
+function setBg(src){
+  const bg = $('#bg');
+  if (!isPhone){ bg.style.backgroundImage = `url("${src}")`; return; }
+  const my = ++bgToken, img = new Image();
+  img.onload = () => {
+    if (my !== bgToken) return;
+    try {
+      const c = document.createElement('canvas'); c.width = c.height = 32;
+      c.getContext('2d').drawImage(img, 0, 0, 32, 32);
+      bg.style.backgroundImage = `url("${c.toDataURL('image/jpeg', .7)}")`;
+    } catch { bg.style.backgroundImage = 'none'; }
+  };
+  img.onerror = () => { if (my === bgToken) bg.style.backgroundImage = 'none'; };
+  img.src = src;
+}
+
 /* cor de destaque tirada da capa */
 function setAccent(t){
   const apply = (h, s, l) => {
     const r = document.documentElement.style;
-    r.setProperty('--accent', `hsl(${h} ${s}% ${l}%)`);
+    r.setProperty('--accent', `hsl(${h} ${s}% ${l}%)`); accentColor = `hsl(${h} ${s}% ${l}%)`;
     r.setProperty('--accent-soft', `hsl(${h} ${s}% ${l}% / .16)`);
   };
   if (!t.hasCover){ apply(42, 72, 60); return; }
@@ -443,31 +461,41 @@ function setupViz(){
   } catch { actx = null; analyser = null; }
 }
 const cv = $('#viz'), cx = cv.getContext('2d');
-let smooth = new Float32Array(40);
+let smooth = new Float32Array(40), accentColor = '', vizOn = false, lastDraw = 0;
 function drawViz(){
-  requestAnimationFrame(drawViz);
-  const dpr = devicePixelRatio || 1, w = cv.clientWidth, h = cv.clientHeight;
+  const dpr = Math.min(devicePixelRatio || 1, 2), w = cv.clientWidth, h = cv.clientHeight;
   if (w < 60 || h < 4) return;
-  if (cv.width !== w * dpr || cv.height !== h * dpr){ cv.width = w * dpr; cv.height = h * dpr; }
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)){ cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
   cx.setTransform(dpr, 0, 0, dpr, 0, 0); cx.clearRect(0, 0, w, h);
   const n = 40, gap = 4, bw = (w - gap * (n - 1)) / n;
   const playing = !audio.paused;
   if (analyser && playing) analyser.getByteFrequencyData(vizData);
   const tm = performance.now() / 1000;
-  cx.fillStyle = getComputedStyle(document.documentElement).getPropertyValue('--accent');
-  for (let i = 0; i < n; i++){
+  cx.fillStyle = accentColor || (accentColor = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#e6b94b');
+  for (let k = 0; k < n; k++){
     let v;
     if (!playing) v = 0;
-    else if (analyser) v = vizData[Math.floor(i * vizData.length * .75 / n)] / 255;
-    else v = .25 + .35 * Math.abs(Math.sin(tm * (1.6 + i % 5 * .4) + i * .7)) * (1 - i / n * .5);
-    smooth[i] += (v - smooth[i]) * .25;
-    const bh = Math.max(3, smooth[i] * h);
-    cx.globalAlpha = .35 + smooth[i] * .65;
-    const x = i * (bw + gap), y = (h - bh) / 2;
+    else if (analyser) v = vizData[Math.floor(k * vizData.length * .75 / n)] / 255;
+    else v = .25 + .35 * Math.abs(Math.sin(tm * (1.6 + k % 5 * .4) + k * .7)) * (1 - k / n * .5);
+    smooth[k] += (v - smooth[k]) * .25;
+    const bh = Math.max(3, smooth[k] * h);
+    cx.globalAlpha = .35 + smooth[k] * .65;
+    const x = k * (bw + gap), y = (h - bh) / 2;
     cx.beginPath(); cx.roundRect ? cx.roundRect(x, y, bw, bh, Math.min(bw, bh) / 2) : cx.rect(x, y, bw, bh); cx.fill();
   }
+  cx.globalAlpha = 1;
 }
-requestAnimationFrame(drawViz);
+function vizLoop(ts){
+  if (!vizOn) return;
+  requestAnimationFrame(vizLoop);
+  if (ts - lastDraw < 33) return; // ~30 quadros por segundo bastam
+  lastDraw = ts; drawViz();
+}
+function startViz(){ if (vizOn || document.hidden || audio.paused) return; vizOn = true; requestAnimationFrame(vizLoop); }
+function stopViz(){ vizOn = false; smooth.fill(0); drawViz(); }
+document.addEventListener('visibilitychange', () => { if (document.hidden) vizOn = false; else startViz(); });
+addEventListener('resize', () => { if (!vizOn) drawViz(); });
+setTimeout(drawViz, 300);
 
 /* ================= Interface ================= */
 function render(){
@@ -567,8 +595,8 @@ audio.addEventListener('loadedmetadata', () => {
   $('#tDur').textContent = fmt(audio.duration);
   const t = tracks[cur]; if (t && !t.duration && isFinite(audio.duration)){ t.duration = audio.duration; saveDur(t.id, t.duration); const el = document.querySelector(`[data-id="${t.id}"] .t-dur`); if (el) el.textContent = fmt(t.duration); }
 });
-audio.addEventListener('play', () => { document.body.classList.add('playing'); document.body.classList.remove('paused'); $('#playIcon').setAttribute('href', '#i-pause'); $('#playBtn').setAttribute('aria-label', 'Pausar'); if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing'; });
-audio.addEventListener('pause', () => { document.body.classList.remove('playing'); document.body.classList.add('paused'); $('#playIcon').setAttribute('href', '#i-play'); $('#playBtn').setAttribute('aria-label', 'Tocar'); if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused'; });
+audio.addEventListener('play', () => { startViz(); document.body.classList.add('playing'); document.body.classList.remove('paused'); $('#playIcon').setAttribute('href', '#i-pause'); $('#playBtn').setAttribute('aria-label', 'Pausar'); if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing'; });
+audio.addEventListener('pause', () => { stopViz(); document.body.classList.remove('playing'); document.body.classList.add('paused'); $('#playIcon').setAttribute('href', '#i-play'); $('#playBtn').setAttribute('aria-label', 'Tocar'); if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused'; });
 audio.addEventListener('ended', () => next(true));
 audio.addEventListener('error', () => {
   if (cur < 0 || !audio.src) return;
@@ -647,6 +675,15 @@ async function importShared(){
   fillMissing();
   if (tracks.length && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 })();
+
+/* ================= Celular leve ================= */
+if (isPhone){
+  const st = document.createElement('style');
+  st.textContent = `.bg{filter:none!important;transform:none!important;inset:0!important;opacity:.55!important}
+*{backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+.grain{display:none!important}`;
+  document.head.appendChild(st);
+}
 
 /* ================= Abertura com o símbolo ================= */
 (() => {

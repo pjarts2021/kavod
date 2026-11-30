@@ -1,5 +1,5 @@
 // Guarda o app no aparelho para abrir mesmo sem internet.
-const CACHE = 'kavod-v8';
+const CACHE = 'kavod-v9';
 const FILES = ['./', 'index.html', 'versao-2.html', 'versao-3.html', 'app.js', 'manifest.webmanifest', 'icon.svg', 'logo.svg', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== CACHE).map(k => caches.delete(k))))); self.clients.claim(); });
@@ -20,5 +20,13 @@ self.addEventListener('fetch', e => {
   if (e.request.method === 'POST' && new URL(e.request.url).pathname.endsWith('/compartilhar')){ e.respondWith(receberCompartilhado(e.request)); return; }
   if (e.request.method !== 'GET' || !e.request.url.startsWith(self.location.origin)) return;
   // rede primeiro (pega atualizações do GitHub), cache se estiver offline
-  e.respondWith(fetch(e.request).then(r => { const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); return r; }).catch(() => caches.match(e.request, {ignoreSearch: true})));
+  e.respondWith((async () => {
+    const guardado = caches.match(e.request, {ignoreSearch: true});
+    const rede = fetch(e.request).then(r => { if (r.ok){ const copy = r.clone(); caches.open(CACHE).then(c => c.put(e.request, copy)); } return r; });
+    const limite = new Promise(res => setTimeout(res, 3000));
+    try {
+      const r = await Promise.race([rede, limite.then(async () => (await guardado) || rede)]);
+      return r || (await guardado) || rede;
+    } catch { return (await guardado) || Response.error(); }
+  })());
 });
