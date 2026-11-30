@@ -99,6 +99,9 @@ const DB = (() => {
 
 /* ================= Estado ================= */
 const audio = new Audio(); audio.preload = 'metadata';
+// iPhone: o player precisa estar na página e tocar "inline"
+audio.setAttribute('playsinline', ''); audio.setAttribute('webkit-playsinline', ''); audio.style.display = 'none';
+document.body.appendChild(audio);
 let tracks = [], cur = -1, queue = [], qpos = -1, seeking = false, objUrl = null;
 const prefs = (() => { try { return Object.assign({vol: .8, shuffle: false, repeat: 'off'}, JSON.parse(localStorage.getItem('kavod-prefs') || '{}')); } catch { return {vol: .8, shuffle: false, repeat: 'off'}; } })();
 const savePrefs = () => { try { localStorage.setItem('kavod-prefs', JSON.stringify(prefs)); } catch {} };
@@ -116,10 +119,20 @@ function updateCount(){
   $('#count').textContent = !n ? '' : `${n === 1 ? '1 música' : n + ' músicas'} · ${nao ? (nao === 1 ? '1 não salva' : nao + ' não salvas') : (n === 1 ? 'salva no aparelho ✓' : 'salvas no aparelho ✓') + usedMB}`;
 }
 
-// registro salvo -> arquivo (aceita o formato novo e o antigo)
+// tipo do arquivo pela extensão (o iPhone às vezes não informa o tipo)
+const MIME = {mp3:'audio/mpeg', m4a:'audio/mp4', mp4:'audio/mp4', aac:'audio/aac', wav:'audio/wav', ogg:'audio/ogg', oga:'audio/ogg', opus:'audio/ogg', flac:'audio/flac', webm:'audio/webm'};
+function mimeFor(name, type){
+  const ext = (name.match(/\.([a-z0-9]+)$/i) || [])[1];
+  return (ext && MIME[ext.toLowerCase()]) || (type && type.startsWith('audio/') ? type : 'audio/mpeg');
+}
+// durações ficam num cantinho separado (não precisa regravar a música)
+const durs = (() => { try { return JSON.parse(localStorage.getItem('kavod-dur') || '{}'); } catch { return {}; } })();
+const saveDur = (id, d) => { durs[id] = d; try { localStorage.setItem('kavod-dur', JSON.stringify(durs)); } catch {} };
+// registro salvo -> arquivo. Formato novo: bytes (ArrayBuffer), que o Safari do iPhone lê sem falhar.
 function asFile(rec){
-  if (typeof File !== 'undefined' && rec.file instanceof File) return rec.file;
-  return new File([rec.file], rec.name || 'musica.mp3', {type: rec.type || rec.file.type || 'audio/mpeg'});
+  const name = rec.name || (rec.file && rec.file.name) || 'musica.mp3';
+  const type = mimeFor(name, rec.type || (rec.file && rec.file.type));
+  return new File([rec.data || rec.file], name, {type});
 }
 async function makeTrack(rec){
   const file = asFile(rec);
@@ -127,8 +140,8 @@ async function makeTrack(rec){
   const base = cleanName(file.name);
   let title = tags.title, artist = tags.artist || '';
   if (!title){ const m = base.split(' - '); if (m.length > 1 && !artist){ artist = m[0].trim(); title = m.slice(1).join(' - ').trim(); } else title = base; }
-  return { id: rec.id, ordem: rec.ordem, file, title, artist, album: tags.album || '', saved: !!rec.saved,
-           cover: tags.cover ? URL.createObjectURL(tags.cover) : fallbackCover(file.name), hasCover: !!tags.cover, duration: rec.duration || 0 };
+  return { id: rec.id, ordem: rec.ordem, file, title, artist, album: tags.album || '', saved: !!rec.saved, broken: false,
+           cover: tags.cover ? URL.createObjectURL(tags.cover) : fallbackCover(file.name), hasCover: !!tags.cover, duration: durs[rec.id] || rec.duration || 0 };
 }
 
 async function addFiles(fileList){
@@ -141,11 +154,12 @@ async function addFiles(fileList){
   if (files.length > 3) toast('Salvando as músicas no aparelho…');
   for (const f of files){
     // grava uma CÓPIA do arquivo no aparelho (no iPhone o arquivo escolhido é temporário)
-    let copia = f;
-    try { copia = new File([await f.arrayBuffer()], f.name, {type: f.type || 'audio/mpeg', lastModified: f.lastModified}); } catch {}
-    const rec = {id: uid(), file: copia, name: f.name, type: copia.type, ordem: ++ordem};
-    const t = await makeTrack(rec);
-    try { await DB.put(rec); t.saved = true; } catch { falhou++; }
+    const type = mimeFor(f.name, f.type);
+    let data = null;
+    try { data = await f.arrayBuffer(); } catch {}
+    const rec = {id: uid(), name: f.name, type, ordem: ++ordem};
+    const t = await makeTrack(data ? {...rec, data} : {...rec, file: f});
+    if (data){ try { await DB.put({...rec, data, saved: true}); t.saved = true; } catch { falhou++; } } else falhou++;
     tracks.push(t);
   }
   buildQueue(); render(); probeDurations(); storageInfo();
@@ -169,14 +183,14 @@ async function removeTrack(i){
 /* duração de cada faixa, uma de cada vez em segundo plano */
 let probing = false;
 async function probeDurations(){
-  if (probing) return; probing = true;
+  if (probing || isIOS) return; probing = true; // no iPhone a duração vem quando a música toca
   const probe = new Audio(); probe.preload = 'metadata'; probe.muted = true;
   for (const t of tracks){
     if (t.duration) continue;
     const url = URL.createObjectURL(t.file);
     t.duration = await new Promise(res => { const done = v => { probe.onloadedmetadata = probe.onerror = null; res(v); }; probe.onloadedmetadata = () => done(probe.duration); probe.onerror = () => done(0); setTimeout(() => done(0), 4000); probe.src = url; });
     URL.revokeObjectURL(url);
-    if (t.duration){ DB.put({id: t.id, file: t.file, name: t.file.name, type: t.file.type, ordem: t.ordem, duration: t.duration, saved: true}).catch(() => {}); const el = document.querySelector(`[data-id="${t.id}"] .t-dur`); if (el) el.textContent = fmt(t.duration); }
+    if (t.duration){ saveDur(t.id, t.duration); const el = document.querySelector(`[data-id="${t.id}"] .t-dur`); if (el) el.textContent = fmt(t.duration); }
   }
   probe.removeAttribute('src'); probing = false;
 }
@@ -222,7 +236,11 @@ function play(){
   if (cur < 0){ if (tracks.length) select(queue[0] ?? 0, true); else $('#fileIn').click(); return; }
   setupViz();
   if (actx && actx.state === 'suspended') actx.resume();
-  audio.play().catch(() => {});
+  const p = audio.play();
+  if (p && p.catch) p.catch(e => {
+    if (e && e.name === 'NotAllowedError') toast('Toque no ▶ para tocar', 3000);
+    else if (e && e.name !== 'AbortError') toast('Não tocou: ' + (e.message || e.name), 7000);
+  });
 }
 function toggle(){ audio.paused ? play() : audio.pause(); }
 
@@ -393,12 +411,17 @@ audio.addEventListener('timeupdate', () => {
 });
 audio.addEventListener('loadedmetadata', () => {
   $('#tDur').textContent = fmt(audio.duration);
-  const t = tracks[cur]; if (t && !t.duration){ t.duration = audio.duration; const el = document.querySelector(`[data-id="${t.id}"] .t-dur`); if (el) el.textContent = fmt(t.duration); }
+  const t = tracks[cur]; if (t && !t.duration && isFinite(audio.duration)){ t.duration = audio.duration; saveDur(t.id, t.duration); const el = document.querySelector(`[data-id="${t.id}"] .t-dur`); if (el) el.textContent = fmt(t.duration); }
 });
 audio.addEventListener('play', () => { document.body.classList.add('playing'); document.body.classList.remove('paused'); $('#playIcon').setAttribute('href', '#i-pause'); $('#playBtn').setAttribute('aria-label', 'Pausar'); if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'playing'; });
 audio.addEventListener('pause', () => { document.body.classList.remove('playing'); document.body.classList.add('paused'); $('#playIcon').setAttribute('href', '#i-play'); $('#playBtn').setAttribute('aria-label', 'Tocar'); if ('mediaSession' in navigator) navigator.mediaSession.playbackState = 'paused'; });
 audio.addEventListener('ended', () => next(true));
-audio.addEventListener('error', () => { if (cur >= 0 && audio.src) toast('Não foi possível tocar esse arquivo'); });
+audio.addEventListener('error', () => {
+  if (cur < 0 || !audio.src) return;
+  const c = audio.error ? audio.error.code : 0;
+  const why = {2: 'o arquivo salvo não pôde ser lido — remova e adicione de novo', 3: 'arquivo danificado', 4: 'formato não suportado neste aparelho'}[c] || 'erro desconhecido';
+  toast(`Não tocou (erro ${c}): ${why}`, 7000);
+});
 
 if ('mediaSession' in navigator){
   const ms = navigator.mediaSession, set = (a, f) => { try { ms.setActionHandler(a, f); } catch {} };
@@ -446,7 +469,15 @@ addEventListener('drop', async e => {
   audio.volume = prefs.vol; updateVol(); updateModes(); showNow(null); render();
   try {
     const recs = (await DB.all() || []).sort((a, b) => a.ordem - b.ordem);
-    for (const r of recs){ const t = await makeTrack(r); t.saved = true; tracks.push(t); }
+    let perdidas = 0;
+    for (const r of recs){
+      if (!r.data && r.file){ // formato antigo: tenta converter para bytes
+        try { const data = await r.file.arrayBuffer(); const novo = {id: r.id, name: r.name || r.file.name, type: mimeFor(r.name || r.file.name, r.type || r.file.type), ordem: r.ordem, data, saved: true}; if (r.duration) saveDur(r.id, r.duration); await DB.put(novo); r.data = data; r.name = novo.name; r.type = novo.type; delete r.file; }
+        catch { perdidas++; DB.del(r.id).catch(() => {}); continue; }
+      }
+      const t = await makeTrack(r); t.saved = true; tracks.push(t);
+    }
+    if (perdidas) setTimeout(() => toast(perdidas === 1 ? '1 música antiga precisa ser adicionada de novo' : perdidas + ' músicas antigas precisam ser adicionadas de novo', 7000), 2600);
     if (tracks.length){ buildQueue(); render(); select(prefs.shuffle ? queue[0] : 0, false); probeDurations(); }
   } catch { /* sem armazenamento: funciona só nesta sessão */ }
   storageInfo();
