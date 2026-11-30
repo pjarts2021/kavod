@@ -105,15 +105,30 @@ const savePrefs = () => { try { localStorage.setItem('kavod-prefs', JSON.stringi
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const fmt = s => { if (!isFinite(s) || s < 0) return '0:00'; s = Math.floor(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = String(s % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2,'0')}:${x}` : `${m}:${x}`; };
 const cleanName = n => n.replace(/\.[^.]+$/, '').replace(/[_]+/g, ' ').trim();
-function toast(msg){ const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), 2200); }
+function toast(msg, ms = 2400){ const t = $('#toast'); t.textContent = msg; t.classList.add('show'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('show'), ms); }
+let usedMB = '';
+async function storageInfo(){
+  try { const e = await navigator.storage.estimate(); usedMB = e.usage ? ` (${Math.max(1, Math.round(e.usage / 1048576))} MB)` : ''; } catch { usedMB = ''; }
+  updateCount();
+}
+function updateCount(){
+  const n = tracks.length, nao = tracks.filter(t => !t.saved).length;
+  $('#count').textContent = !n ? '' : `${n === 1 ? '1 música' : n + ' músicas'} · ${nao ? (nao === 1 ? '1 não salva' : nao + ' não salvas') : (n === 1 ? 'salva no aparelho ✓' : 'salvas no aparelho ✓') + usedMB}`;
+}
 
+// registro salvo -> arquivo (aceita o formato novo e o antigo)
+function asFile(rec){
+  if (typeof File !== 'undefined' && rec.file instanceof File) return rec.file;
+  return new File([rec.file], rec.name || 'musica.mp3', {type: rec.type || rec.file.type || 'audio/mpeg'});
+}
 async function makeTrack(rec){
-  const tags = await readTags(rec.file);
-  const base = cleanName(rec.file.name);
+  const file = asFile(rec);
+  const tags = await readTags(file);
+  const base = cleanName(file.name);
   let title = tags.title, artist = tags.artist || '';
   if (!title){ const m = base.split(' - '); if (m.length > 1 && !artist){ artist = m[0].trim(); title = m.slice(1).join(' - ').trim(); } else title = base; }
-  return { id: rec.id, ordem: rec.ordem, file: rec.file, title, artist, album: tags.album || '',
-           cover: tags.cover ? URL.createObjectURL(tags.cover) : fallbackCover(rec.file.name), hasCover: !!tags.cover, duration: rec.duration || 0 };
+  return { id: rec.id, ordem: rec.ordem, file, title, artist, album: tags.album || '', saved: !!rec.saved,
+           cover: tags.cover ? URL.createObjectURL(tags.cover) : fallbackCover(file.name), hasCover: !!tags.cover, duration: rec.duration || 0 };
 }
 
 async function addFiles(fileList){
@@ -122,13 +137,22 @@ async function addFiles(fileList){
   if (!files.length){ toast('Nenhum arquivo de áudio encontrado'); return; }
   let ordem = tracks.reduce((m, t) => Math.max(m, t.ordem), 0);
   const wasEmpty = !tracks.length;
+  let falhou = 0;
+  if (files.length > 3) toast('Salvando as músicas no aparelho…');
   for (const f of files){
-    const rec = {id: uid(), file: f, ordem: ++ordem};
-    tracks.push(await makeTrack(rec));
-    DB.put(rec).catch(() => {});
+    // grava uma CÓPIA do arquivo no aparelho (no iPhone o arquivo escolhido é temporário)
+    let copia = f;
+    try { copia = new File([await f.arrayBuffer()], f.name, {type: f.type || 'audio/mpeg', lastModified: f.lastModified}); } catch {}
+    const rec = {id: uid(), file: copia, name: f.name, type: copia.type, ordem: ++ordem};
+    const t = await makeTrack(rec);
+    try { await DB.put(rec); t.saved = true; } catch { falhou++; }
+    tracks.push(t);
   }
-  buildQueue(); render(); probeDurations();
-  toast(files.length === 1 ? '1 música adicionada' : `${files.length} músicas adicionadas`);
+  buildQueue(); render(); probeDurations(); storageInfo();
+  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  const n = files.length - falhou;
+  if (falhou) toast(`${falhou === 1 ? '1 música não foi salva' : falhou + ' músicas não foram salvas'} (pouco espaço?). Tocam só agora.`, 5000);
+  else toast(n === 1 ? '1 música salva no aparelho ✓' : `${n} músicas salvas no aparelho ✓`);
   if (wasEmpty && cur < 0) select(0, false);
 }
 
@@ -138,7 +162,7 @@ async function removeTrack(i){
   if (t.hasCover) URL.revokeObjectURL(t.cover);
   tracks.splice(i, 1);
   if (cur > i) cur--;
-  DB.del(t.id).catch(() => {});
+  DB.del(t.id).catch(() => {}).then(storageInfo);
   buildQueue(); render();
 }
 
@@ -152,7 +176,7 @@ async function probeDurations(){
     const url = URL.createObjectURL(t.file);
     t.duration = await new Promise(res => { const done = v => { probe.onloadedmetadata = probe.onerror = null; res(v); }; probe.onloadedmetadata = () => done(probe.duration); probe.onerror = () => done(0); setTimeout(() => done(0), 4000); probe.src = url; });
     URL.revokeObjectURL(url);
-    if (t.duration){ DB.put({id: t.id, file: t.file, ordem: t.ordem, duration: t.duration}).catch(() => {}); const el = document.querySelector(`[data-id="${t.id}"] .t-dur`); if (el) el.textContent = fmt(t.duration); }
+    if (t.duration){ DB.put({id: t.id, file: t.file, name: t.file.name, type: t.file.type, ordem: t.ordem, duration: t.duration, saved: true}).catch(() => {}); const el = document.querySelector(`[data-id="${t.id}"] .t-dur`); if (el) el.textContent = fmt(t.duration); }
   }
   probe.removeAttribute('src'); probing = false;
 }
@@ -303,7 +327,7 @@ function render(){
   list.appendChild(frag);
   $('#empty').hidden = tracks.length > 0;
   $('#clearBtn').hidden = !tracks.length;
-  $('#count').textContent = tracks.length ? (tracks.length === 1 ? '1 música' : `${tracks.length} músicas`) : '';
+  updateCount();
 }
 function markCurrent(){
   document.querySelectorAll('.list li').forEach(li => li.classList.toggle('current', +li.dataset.i === cur));
@@ -344,7 +368,7 @@ $('#clearBtn').onclick = async () => {
   audio.pause(); audio.removeAttribute('src'); audio.load();
   tracks.forEach(t => t.hasCover && URL.revokeObjectURL(t.cover));
   tracks = []; cur = -1; buildQueue(); render(); showNow(null);
-  DB.clear().catch(() => {});
+  DB.clear().catch(() => {}).then(storageInfo);
 };
 $('#openLib').onclick = () => $('#lib').classList.add('open');
 $('#closeLib').onclick = () => $('#lib').classList.remove('open');
@@ -422,10 +446,11 @@ addEventListener('drop', async e => {
   audio.volume = prefs.vol; updateVol(); updateModes(); showNow(null); render();
   try {
     const recs = (await DB.all() || []).sort((a, b) => a.ordem - b.ordem);
-    for (const r of recs) tracks.push(await makeTrack(r));
+    for (const r of recs){ const t = await makeTrack(r); t.saved = true; tracks.push(t); }
     if (tracks.length){ buildQueue(); render(); select(prefs.shuffle ? queue[0] : 0, false); probeDurations(); }
   } catch { /* sem armazenamento: funciona só nesta sessão */ }
-  if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+  storageInfo();
+  if (tracks.length && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 })();
 
 /* ================= Abertura com o símbolo ================= */
