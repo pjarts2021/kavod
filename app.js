@@ -40,7 +40,7 @@ async function readTags(file){
     let p = 0;
     if (flags & 0x40) p = ver === 4 ? syncsafe(b, 0) : u32(b, 0) + 4;
     let bestPic = null;
-    const T = ver === 2 ? {TT2:'title',TP1:'artist',TAL:'album'} : {TIT2:'title',TPE1:'artist',TALB:'album'};
+    const T = ver === 2 ? {TT2:'title',TP1:'artist',TAL:'album',TYE:'year',TDA:'ddmm'} : {TIT2:'title',TPE1:'artist',TALB:'album',TDRC:'date',TDRL:'rdate',TYER:'year',TDAT:'ddmm'};
     while (p < b.length){
       let id, fs, hl;
       if (ver === 2){ if (p + 6 > b.length) break; id = String.fromCharCode(b[p],b[p+1],b[p+2]); fs = b[p+3]<<16 | b[p+4]<<8 | b[p+5]; hl = 6; }
@@ -103,7 +103,7 @@ const audio = new Audio(); audio.preload = 'metadata';
 audio.setAttribute('playsinline', ''); audio.setAttribute('webkit-playsinline', ''); audio.style.display = 'none';
 document.body.appendChild(audio);
 let tracks = [], cur = -1, queue = [], qpos = -1, seeking = false, objUrl = null;
-const prefs = (() => { try { return Object.assign({vol: .8, shuffle: false, repeat: 'off'}, JSON.parse(localStorage.getItem('kavod-prefs') || '{}')); } catch { return {vol: .8, shuffle: false, repeat: 'off'}; } })();
+const prefs = (() => { try { return Object.assign({vol: .8, shuffle: false, repeat: 'off', sort: 'recentes'}, JSON.parse(localStorage.getItem('kavod-prefs') || '{}')); } catch { return {vol: .8, shuffle: false, repeat: 'off', sort: 'recentes'}; } })();
 const savePrefs = () => { try { localStorage.setItem('kavod-prefs', JSON.stringify(prefs)); } catch {} };
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 const fmt = s => { if (!isFinite(s) || s < 0) return '0:00'; s = Math.floor(s); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = String(s % 60).padStart(2, '0'); return h ? `${h}:${String(m).padStart(2,'0')}:${x}` : `${m}:${x}`; };
@@ -128,6 +128,34 @@ function mimeFor(name, type){
 // durações ficam num cantinho separado (não precisa regravar a música)
 const durs = (() => { try { return JSON.parse(localStorage.getItem('kavod-dur') || '{}'); } catch { return {}; } })();
 const saveDur = (id, d) => { durs[id] = d; try { localStorage.setItem('kavod-dur', JSON.stringify(durs)); } catch {} };
+// data de criação da música (milissegundos)
+function songDate(tags, rec){
+  const d = tags.date || tags.rdate || '';
+  let m = d.match(/^(\d{4})-(\d{2})(?:-(\d{2}))?/);
+  if (m) return {ms: new Date(+m[1], +m[2] - 1, +(m[3] || 1), 12).getTime(), yearOnly: false};
+  const y = (d.match(/^(\d{4})/) || [])[1] || (tags.year || '').match(/\d{4}/)?.[0];
+  if (y && /^\d{4}$/.test(tags.ddmm || '')) return {ms: new Date(+y, +tags.ddmm.slice(2) - 1, +tags.ddmm.slice(0, 2), 12).getTime(), yearOnly: false};
+  // só o ano no MP3: usa a data do arquivo se for do mesmo ano, senão fica o ano
+  if (y && !(rec.mod && new Date(rec.mod).getFullYear() === +y)) return {ms: new Date(+y, 0, 1, 12).getTime(), yearOnly: true};
+  if (rec.mod) return {ms: rec.mod, yearOnly: false};
+  return {ms: rec.added || 0, yearOnly: false};
+}
+const fmtDate = t => !t.date ? '' : t.dateYearOnly ? String(new Date(t.date).getFullYear()) : new Date(t.date).toLocaleDateString('pt-BR');
+
+// ordem da lista
+const SORTS = {
+  recentes: (a, b) => (b.date || 0) - (a.date || 0) || a.ordem - b.ordem,
+  antigas:  (a, b) => (a.date || Infinity) - (b.date || Infinity) || a.ordem - b.ordem,
+  az:       (a, b) => a.title.localeCompare(b.title, 'pt-BR', {numeric: true, sensitivity: 'base'}),
+  ordem:    (a, b) => a.ordem - b.ordem,
+};
+function sortTracks(){
+  const atual = tracks[cur];
+  tracks.sort(SORTS[prefs.sort] || SORTS.recentes);
+  cur = atual ? tracks.indexOf(atual) : -1;
+  buildQueue();
+}
+
 // registro salvo -> arquivo. Formato novo: bytes (ArrayBuffer), que o Safari do iPhone lê sem falhar.
 function asFile(rec){
   const name = rec.name || (rec.file && rec.file.name) || 'musica.mp3';
@@ -140,7 +168,7 @@ async function makeTrack(rec){
   const base = cleanName(file.name);
   let title = tags.title, artist = tags.artist || '';
   if (!title){ const m = base.split(' - '); if (m.length > 1 && !artist){ artist = m[0].trim(); title = m.slice(1).join(' - ').trim(); } else title = base; }
-  return { id: rec.id, ordem: rec.ordem, file, title, artist, album: tags.album || '', saved: !!rec.saved, broken: false,
+  return { id: rec.id, ordem: rec.ordem, file, title, artist, album: tags.album || '', saved: !!rec.saved, broken: false, added: rec.added || 0, ...(d => ({date: d.ms, dateYearOnly: d.yearOnly}))(songDate(tags, rec)),
            cover: tags.cover ? URL.createObjectURL(tags.cover) : fallbackCover(file.name), hasCover: !!tags.cover, duration: durs[rec.id] || rec.duration || 0 };
 }
 
@@ -157,12 +185,12 @@ async function addFiles(fileList){
     const type = mimeFor(f.name, f.type);
     let data = null;
     try { data = await f.arrayBuffer(); } catch {}
-    const rec = {id: uid(), name: f.name, type, ordem: ++ordem};
+    const rec = {id: uid(), name: f.name, type, ordem: ++ordem, mod: f.lastModified || 0, added: Date.now()};
     const t = await makeTrack(data ? {...rec, data} : {...rec, file: f});
     if (data){ try { await DB.put({...rec, data, saved: true}); t.saved = true; } catch { falhou++; } } else falhou++;
     tracks.push(t);
   }
-  buildQueue(); render(); probeDurations(); storageInfo();
+  sortTracks(); render(); probeDurations(); storageInfo();
   if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
   const n = files.length - falhou;
   if (falhou) toast(`${falhou === 1 ? '1 música não foi salva' : falhou + ' músicas não foram salvas'} (pouco espaço?). Tocam só agora.`, 5000);
@@ -338,7 +366,8 @@ function render(){
     li.innerHTML = `<img class="thumb" loading="lazy" alt=""><div class="t-meta"><div class="t-title"></div><div class="t-sub"></div></div><div class="t-right"><span class="eq"><i></i><i></i><i></i></span><span class="t-dur"></span><button class="t-del" aria-label="Remover"><svg width="16" height="16"><use href="#i-x"/></svg></button></div>`;
     li.querySelector('.thumb').src = t.cover;
     li.querySelector('.t-title').textContent = t.title;
-    li.querySelector('.t-sub').textContent = [t.artist || 'Artista desconhecido', t.album].filter(Boolean).join(' · ');
+    li.querySelector('.t-sub').textContent = [t.artist || 'Artista desconhecido', fmtDate(t)].filter(Boolean).join(' · ');
+    if (t.album) li.querySelector('.t-sub').title = t.album;
     li.querySelector('.t-dur').textContent = t.duration ? fmt(t.duration) : '';
     frag.appendChild(li);
   });
@@ -375,6 +404,16 @@ $('#list').addEventListener('click', e => {
   if (matchMedia('(max-width:860px)').matches) $('#lib').classList.remove('open');
 });
 $('#q').addEventListener('input', render);
+(() => { // seletor "Ordenar"
+  const bar = document.createElement('div'); bar.className = 'sortbar';
+  bar.innerHTML = `<style>.sortbar{display:flex;align-items:center;gap:8px;padding:0 20px 10px;color:var(--muted);font-size:13px}
+.sortbar select{appearance:none;-webkit-appearance:none;font:inherit;font-size:14px;font-weight:600;color:var(--text);background:rgba(127,127,127,.12);border:1px solid var(--line);border-radius:999px;padding:7px 30px 7px 14px;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(135deg,currentColor 50%,transparent 50%);background-position:calc(100% - 15px) 52%,calc(100% - 10px) 52%;background-size:5px 5px;background-repeat:no-repeat;cursor:pointer;outline:none}
+.sortbar select option{color:#111}</style>
+<span>Ordenar:</span><select id="sortSel" aria-label="Ordenar músicas"><option value="recentes">Mais recentes</option><option value="antigas">Mais antigas</option><option value="az">A–Z</option><option value="ordem">Ordem que adicionei</option></select>`;
+  const anchor = $('#count').parentNode; anchor.parentNode.insertBefore(bar, anchor);
+  const sel = bar.querySelector('select'); sel.value = prefs.sort;
+  sel.onchange = () => { prefs.sort = sel.value; savePrefs(); sortTracks(); render(); };
+})();
 $('#addBtn').onclick = () => $('#fileIn').click();
 $('#folderBtn').onclick = () => $('#dirIn').click();
 if (isIOS || !('webkitdirectory' in document.createElement('input'))) $('#folderBtn').hidden = true;
@@ -472,13 +511,13 @@ addEventListener('drop', async e => {
     let perdidas = 0;
     for (const r of recs){
       if (!r.data && r.file){ // formato antigo: tenta converter para bytes
-        try { const data = await r.file.arrayBuffer(); const novo = {id: r.id, name: r.name || r.file.name, type: mimeFor(r.name || r.file.name, r.type || r.file.type), ordem: r.ordem, data, saved: true}; if (r.duration) saveDur(r.id, r.duration); await DB.put(novo); r.data = data; r.name = novo.name; r.type = novo.type; delete r.file; }
+        try { const data = await r.file.arrayBuffer(); const novo = {id: r.id, name: r.name || r.file.name, type: mimeFor(r.name || r.file.name, r.type || r.file.type), ordem: r.ordem, data, saved: true, mod: r.file.lastModified || 0, added: r.added || Date.now()}; if (r.duration) saveDur(r.id, r.duration); await DB.put(novo); r.data = data; r.name = novo.name; r.type = novo.type; r.mod = novo.mod; r.added = novo.added; delete r.file; }
         catch { perdidas++; DB.del(r.id).catch(() => {}); continue; }
       }
       const t = await makeTrack(r); t.saved = true; tracks.push(t);
     }
     if (perdidas) setTimeout(() => toast(perdidas === 1 ? '1 música antiga precisa ser adicionada de novo' : perdidas + ' músicas antigas precisam ser adicionadas de novo', 7000), 2600);
-    if (tracks.length){ buildQueue(); render(); select(prefs.shuffle ? queue[0] : 0, false); probeDurations(); }
+    if (tracks.length){ sortTracks(); render(); select(prefs.shuffle ? queue[0] : 0, false); probeDurations(); }
   } catch { /* sem armazenamento: funciona só nesta sessão */ }
   storageInfo();
   if (tracks.length && navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
